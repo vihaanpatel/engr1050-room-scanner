@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D Room Scanner with Sound Localisation — ENGR 1050 Final Project</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav>
+  <a href="index.html" class="current">Overview</a>
+  <a href="components.html">Components</a>
+  <a href="demo.html">Final demo</a>
+  <a href="viewer.html">Live viewer</a>
+</nav>
+
+<h1>3D Room Scanner with Sound Localisation</h1>
+<p>A Raspberry Pi Pico pans and tilts a single-point lidar to build a 3D point cloud of the room,
+then listens with a four-microphone array and draws the direction of a sound (a clap) into that map.</p>
+
+<figure>
+  <img src="media/scanner_head.jpg" alt="The assembled scanner: 3D-printed base, turntable, servo yoke and lidar cradle">
+  <figcaption>The scanner head: stepper-driven turntable, SG90 tilt servo, and the TF-Luna lidar in its printed cradle.</figcaption>
+</figure>
+
+<h2>Goals and results</h2>
+<ul>
+  <li><strong>Goal.</strong> Build a low-cost 3D room scanner from a TF-Luna lidar on a two-axis
+    (pan/tilt) mount driven by a Pico, stream the measurements over USB to a browser, and show them as a
+    3D point cloud. As a stretch goal, add a 4-mic I²S array and use time-difference-of-arrival to point
+    at where a sound came from, inside the same 3D map.</li>
+  <li><strong>What we achieved.</strong> Everything above works end to end. The scanner captures a full
+    360° sweep at 0.7° steps over 17 elevation rows (8,274 points on the final scan), the browser viewer renders the point cloud live over Web Serial, and after
+    each scan the Pico switches to listening: a clap is captured by the four mics, sent to the browser,
+    and resolved to an azimuth/elevation ray drawn into the cloud. All mechanical parts were designed
+    parametrically in Python and 3D-printed in PETG-CF. Things that did not go smoothly: our first scan
+    came out as a cone because the tilt servo direction was inverted in firmware (fixed with one sign),
+    the lidar's real shape and mounting tabs differed from the datasheet dimensions we designed to, so the
+    cradle went through five revisions before it fit, and the mic holders were redesigned after the first
+    version could not be assembled.</li>
+</ul>
+
+<h2>How it works in one paragraph</h2>
+<p>A 28BYJ-48 stepper turns the turntable in 0.7–2.8° steps; at each step the Pico reads the TF-Luna over
+UART (distance in cm plus a signal-strength value) and prints <code>P,azimuth,elevation,distance,amp</code>
+to USB serial. An SG90 servo steps the elevation between rows; rows alternate direction so the cable
+never winds up. The browser page converts each (az, el, r) to x/y/z and adds it to a Three.js point cloud.
+When the sweep finishes the Pico starts a PIO state machine that clocks four INMP441 microphones and
+samples all four data lines at once; DMA fills a 32 ms window, and any window louder than a threshold is
+sent to the browser, which cross-correlates the six mic pairs (GCC-PHAT) and solves the direction by least
+squares.</p>
+
+<h2>Links</h2>
+<ul>
+  <li><a href="viewer.html">Live viewer</a> — open in Chrome, connect the Pico over Web Serial, or load a saved CSV.</li>
+  <li><a href="firmware/">Firmware</a> (MicroPython): <code>main.py</code>, <code>tfluna.py</code>, <code>stepper.py</code>, <code>servo.py</code>, <code>mics.py</code>, <code>config.py</code>.</li>
+  <li><a href="cad/">CAD</a>: parametric part generator (<code>make_parts.py</code>), STEP assembly, STLs.</li>
+</ul>
+
+<h2>Team and tools</h2>
+<p>Two-person team, ENGR 1050, University of Pennsylvania, Fall 2026.</p>
+<p><strong>AI use.</strong> We used Claude (Anthropic) as a design and coding assistant: it helped draft the
+parametric CAD generator, the MicroPython drivers, the PIO/DMA microphone capture, the browser viewer, and
+this site's text, and it helped debug fit problems and the tilt-sign bug from our photos and scan data.
+All hardware assembly, wiring, testing, measurements and the decisions about what to build are ours, and
+every result shown here was produced on our hardware.</p>
+</body>
+</html>

@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lidar + Sound 3D Room Scanner</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0f14; color: #d7e0ea;
+    font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
+  #panel { position: absolute; top: 12px; left: 12px; width: 250px; padding: 12px;
+    background: rgba(18, 24, 33, 0.88); border: 1px solid #263243; border-radius: 8px; }
+  h1 { font-size: 15px; margin: 0 0 8px; }
+  button { width: 100%; margin: 3px 0; padding: 7px; background: #1b2635; color: inherit;
+    border: 1px solid #2f3e54; border-radius: 6px; cursor: pointer; font: inherit; }
+  button:hover { background: #24344a; }
+  label { display: block; margin-top: 8px; font-size: 12px; color: #93a4b8; }
+  input[type=range], select { width: 100%; }
+  #status { margin-top: 8px; font-size: 12px; color: #93a4b8; white-space: pre-line; }
+  canvas { display: block; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="panel">
+  <h1>3D Room Scanner</h1>
+  <button id="btnDemo">Run demo scan (simulated room)</button>
+  <button id="btnSerial">Connect Pico (Web Serial)</button>
+  <button id="btnGo" disabled>Start scan on Pico</button>
+  <button id="btnLoad">Load CSV…</button>
+  <button id="btnSave">Download CSV</button>
+  <button id="btnClear">Clear</button>
+  <label>Point size <input id="size" type="range" min="1" max="10" step="0.5" value="3"></label>
+  <label>Color by
+    <select id="colorMode">
+      <option value="dist">distance</option>
+      <option value="height">height</option>
+    </select>
+  </label>
+  <div id="status">Ready.</div>
+  <input id="file" type="file" accept=".csv,.txt" hidden>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ---------------------------------------------------------------- scene
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0f14);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.05, 100);
+camera.position.set(3.5, 2.2, 3.5);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0, 0);
+controls.update();
+
+scene.add(new THREE.GridHelper(10, 20, 0x2a3a50, 0x182233).translateY(-1.2));
+scene.add(new THREE.AxesHelper(0.5));                 // sensor origin
+const marker = new THREE.Mesh(new THREE.SphereGeometry(0.05),
+  new THREE.MeshBasicMaterial({ color: 0xffffff }));
+scene.add(marker);
+
+// ---------------------------------------------------------------- points
+const MAX_POINTS = 200000;
+const positions = new Float32Array(MAX_POINTS * 3);
+const colors = new Float32Array(MAX_POINTS * 3);
+const geo = new THREE.BufferGeometry();
+geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+geo.setDrawRange(0, 0);
+const mat = new THREE.PointsMaterial({ size: 0.03, vertexColors: true, sizeAttenuation: true });
+const cloud = new THREE.Points(geo, mat);
+cloud.frustumCulled = false;
+scene.add(cloud);
+
+let count = 0;
+const rows = [];            // raw [az, el, dist_cm, amp] so we can export / recolor
+const tmp = new THREE.Color();
+
+// Scan geometry. az = pan angle, el = elevation above horizontal, r = range.
+// Three.js is y-up, so: x = r cos(el) cos(az), y = r sin(el), z = r cos(el) sin(az).
+// The lidar's front face sits this far ahead of the tilt axis (cad/make_parts.py: LIDAR_FRONT_OFFSET_MM).
+const LIDAR_OFFSET_CM = 0.675;
+function toXYZ(azDeg, elDeg, distCm) {
+  const a = azDeg * Math.PI / 180, e = elDeg * Math.PI / 180, r = (distCm + LIDAR_OFFSET_CM) / 100;
+  return [r * Math.cos(e) * Math.cos(a), r * Math.sin(e), r * Math.cos(e) * Math.sin(a)];
+}
+
+function colorFor(i) {
+  const mode = document.getElementById('colorMode').value;
+  const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
+  const t = mode === 'dist'
+    ? Math.min(Math.hypot(x, y, z) / 6, 1)
+    : Math.min(Math.max((y + 1.2) / 2.6, 0), 1);
+  tmp.setHSL((1 - t) * 0.7, 1, 0.55);
+  colors[i * 3] = tmp.r; colors[i * 3 + 1] = tmp.g; colors[i * 3 + 2] = tmp.b;
+}
+
+function addPoint(az, el, distCm, amp) {
+  if (count >= MAX_POINTS || !(distCm > 0)) return;
+  const [x, y, z] = toXYZ(az, el, distCm);
+  positions.set([x, y, z], count * 3);
+  colorFor(count);
+  rows.push([az, el, distCm, amp]);
+  count++;
+}
+
+function flush() {
+  geo.setDrawRange(0, count);
+  geo.attributes.position.needsUpdate = true;
+  geo.attributes.color.needsUpdate = true;
+  setStatus(count + ' points');
+}
+
+function clearAll() {
+  stopDemo();
+  count = 0; rows.length = 0;
+  clearRay();
+  flush();
+}
+
+function recolor() {
+  for (let i = 0; i < count; i++) colorFor(i);
+  geo.attributes.color.needsUpdate = true;
+}
+
+function setStatus(s) { document.getElementById('status').textContent = s; }
+
+// ---------------------------------------------------------------- sound ray
+// Line "S,az,el,conf" from the mic array: draw a ray from the origin.
+let rayObj = null;
+function clearRay() { if (rayObj) { scene.remove(rayObj); rayObj = null; } }
+function showRay(az, el, lengthM = 6) {
+  clearRay();
+  const [x, y, z] = toXYZ(az, el, lengthM * 100);
+  const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(x, y, z)]);
+  rayObj = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0xff3dd0 }));
+  scene.add(rayObj);
+}
+
+// ---------------------------------------------------------------- sound direction (from "M,fs,n,<hex>" windows)
+// Mic positions in the ARRAY frame (mm, z up), same order as cad/mic_positions.json:
+// 1 = front base (the pad you point toward the lidar's pan-0 direction), 2 = rear-left,
+// 3 = rear-right (counter-clockwise from above), 4 = apex.
+const MIC_POS = [[0, 46.19, -16.33], [-40, -23.09, -16.33], [40, -23.09, -16.33], [0, 0, 48.99]];
+const SOUND_C = 343000;          // mm/s
+const MIC_YAW_OFFSET_DEG = 0;    // add if the array isn't pointing exactly at pan 0
+const MIC_MIRROR = 1;            // set to -1 if claps from the left show up on the right
+const MIC_MAX_LAG_MM = 90;       // > longest mic spacing (80 mm)
+
+function fft(re, im) {           // in-place radix-2, n power of two
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const a = i + k, b = a + len / 2;
+        const tr = re[b] * cr - im[b] * ci, ti = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+        const ncr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = ncr;
+      }
+    }
+  }
+}
+
+function gccPhat(x, y, fs, maxLagS) {   // returns lag (s) of y relative to x
+  let n = 1; while (n < 2 * x.length) n <<= 1;
+  const xr = new Float64Array(n), xi = new Float64Array(n), yr = new Float64Array(n), yi = new Float64Array(n);
+  for (let i = 0; i < x.length; i++) { xr[i] = x[i]; yr[i] = y[i]; }
+  fft(xr, xi); fft(yr, yi);
+  const cr = new Float64Array(n), ci = new Float64Array(n);
+  for (let k = 0; k < n; k++) {               // X * conj(Y) / |X * conj(Y)|
+    const r = xr[k] * yr[k] + xi[k] * yi[k], im = xi[k] * yr[k] - xr[k] * yi[k];
+    const m = Math.hypot(r, im) || 1e-12;
+    cr[k] = r / m; ci[k] = -im / m;           // conj -> inverse FFT via forward FFT trick
+  }
+  fft(cr, ci);                                // ifft up to scale/conjugation: cr holds the correlation
+  const maxLag = Math.min(Math.floor(maxLagS * fs), n / 2 - 1);
+  let best = 0, bv = -Infinity;
+  const at = l => cr[(l + n) % n];
+  for (let l = -maxLag; l <= maxLag; l++) if (at(l) > bv) { bv = at(l); best = l; }
+  const a = at(best - 1), b = at(best), c = at(best + 1);  // parabolic sub-sample refinement
+  const den = a - 2 * b + c, frac = den !== 0 ? 0.5 * (a - c) / den : 0;
+  return { lag: (best + frac) / fs, peak: bv };
+}
+
+function solveDirection(ch, fs) {  // ch: 4 Float64Arrays. Far-field least squares on 6 pair delays.
+  const rows = [], rhs = [];
+  let minPeak = Infinity;
+  for (let i = 0; i < 4; i++) for (let j = i + 1; j < 4; j++) {
+    const { lag, peak } = gccPhat(ch[i], ch[j], fs, MIC_MAX_LAG_MM / SOUND_C);
+    minPeak = Math.min(minPeak, peak);
+    // sound reaches i before j by lag  =>  (p_j - p_i) . u = c * lag
+    rows.push([MIC_POS[j][0] - MIC_POS[i][0], MIC_POS[j][1] - MIC_POS[i][1], MIC_POS[j][2] - MIC_POS[i][2]]);
+    rhs.push(SOUND_C * lag);
+  }
+  const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], b = [0, 0, 0];   // normal equations
+  rows.forEach((r, k) => { for (let p = 0; p < 3; p++) { b[p] += r[p] * rhs[k]; for (let q = 0; q < 3; q++) A[p][q] += r[p] * r[q]; } });
+  const det = m => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  const D = det(A); if (Math.abs(D) < 1e-9) return null;
+  const u = [0, 1, 2].map(c => { const M = A.map(r => r.slice()); for (let r = 0; r < 3; r++) M[r][c] = b[r]; return det(M) / D; });
+  const norm = Math.hypot(...u); if (!norm) return null;
+  const [ux, uy, uz] = u.map(v => v / norm);
+  // array frame: +y = mic 1 = lidar pan 0; azimuth positive going from +y toward -x (counter-clockwise from above)
+  const azArr = Math.atan2(-ux, uy) * 180 / Math.PI;
+  const el = Math.asin(Math.max(-1, Math.min(1, uz))) * 180 / Math.PI;
+  return { az: MIC_MIRROR * azArr + MIC_YAW_OFFSET_DEG, el, conf: Math.min(1, norm) * (minPeak > 0 ? 1 : 0.5) };
+}
+
+function handleMicWindow(f) {     // f = ["M", fs, n, hex]
+  const fs = +f[1], n = +f[2], hex = f[3] || '';
+  if (hex.length < n * 16) { setStatus('Mic window truncated'); return; }
+  const ch = [0, 1, 2, 3].map(() => new Float64Array(n));
+  for (let i = 0; i < n * 4; i++) {
+    const lo = parseInt(hex.substr(i * 4, 2), 16), hi = parseInt(hex.substr(i * 4 + 2, 2), 16);
+    let v = lo | (hi << 8); if (v & 0x8000) v -= 0x10000;
+    ch[i % 4][Math.floor(i / 4)] = v;
+  }
+  ch.forEach(c => { const m = c.reduce((a, v) => a + v, 0) / n; for (let i = 0; i < n; i++) c[i] -= m; });
+  const d = solveDirection(ch, fs);
+  if (!d) { setStatus('Sound: no solution'); return; }
+  showRay(d.az, d.el);
+  setStatus(`Sound: az ${d.az.toFixed(1)}°, el ${d.el.toFixed(1)}° (fit ${d.conf.toFixed(2)})`);
+}
+
+// ---------------------------------------------------------------- input parsing
+// Accepts "P,az,el,dist,amp" (firmware), "S,az,el,conf" (sound), or bare
+// numeric "az,el,dist[,amp]" rows (CSV). Everything else is ignored.
+function handleLine(line) {
+  line = line.trim();
+  if (!line) return;
+  const f = line.split(',').map(s => s.trim());
+  if (f[0] === 'P' && f.length >= 4) {
+    addPoint(+f[1], +f[2], +f[3], +(f[4] || 0));
+  } else if (f[0] === 'S' && f.length >= 3) {
+    showRay(+f[1], +f[2]);
+  } else if (f[0] === 'M' && f.length >= 4) {
+    handleMicWindow(f);
+  } else if (f[0] === 'L') {
+    setStatus('Scan done: ' + count + ' points — listening. Clap somewhere.');
+  } else if (f[0] === 'D') {
+    flush(); setStatus('Scan done: ' + count + ' points');
+  } else if (f[0] === 'R') {
+    setStatus('Pico ready — press “Start scan on Pico”.');
+  } else if (f.length >= 3 && f.slice(0, 3).every(s => s !== '' && !isNaN(+s))) {
+    addPoint(+f[0], +f[1], +f[2], +(f[3] || 0));
+  } else if (f[0] === 'E' || /Traceback|Error|error/.test(line)) {
+    setStatus('Pico: ' + line);
+    console.warn('Pico:', line);
+  }
+}
+
+function handleText(text) {
+  for (const line of text.split(/\r?\n/)) handleLine(line);
+  flush();
+}
+
+// ---------------------------------------------------------------- demo scan
+// Simulated room: sensor at the origin, 1.2 m above the floor.
+const ROOM = { min: [-2.5, -1.2, -2.0], max: [2.5, 1.4, 2.0] };
+const TABLE = { min: [-1.5, -1.2, 0.5], max: [-0.3, -0.4, 1.5] };
+const PILLAR = { cx: 1.2, cz: -0.8, r: 0.3, y0: -1.2, y1: 1.4 };
+
+function rayRoom(d) {                    // from inside the room box
+  let t = Infinity;
+  for (let k = 0; k < 3; k++) {
+    if (d[k] > 1e-9) t = Math.min(t, ROOM.max[k] / d[k]);
+    else if (d[k] < -1e-9) t = Math.min(t, ROOM.min[k] / d[k]);
+  }
+  return t;
+}
+function rayBox(d, b) {                  // origin outside the box (slab test)
+  let t0 = 0, t1 = Infinity;
+  for (let k = 0; k < 3; k++) {
+    if (Math.abs(d[k]) < 1e-9) { if (0 < b.min[k] || 0 > b.max[k]) return Infinity; continue; }
+    let a = b.min[k] / d[k], c = b.max[k] / d[k];
+    if (a > c) [a, c] = [c, a];
+    t0 = Math.max(t0, a); t1 = Math.min(t1, c);
+    if (t0 > t1) return Infinity;
+  }
+  return t0 > 0 ? t0 : Infinity;
+}
+function rayPillar(d) {                  // vertical cylinder
+  const A = d[0] * d[0] + d[2] * d[2];
+  if (A < 1e-12) return Infinity;
+  const B = -2 * (d[0] * PILLAR.cx + d[2] * PILLAR.cz);
+  const C = PILLAR.cx ** 2 + PILLAR.cz ** 2 - PILLAR.r ** 2;
+  const disc = B * B - 4 * A * C;
+  if (disc < 0) return Infinity;
+  const t = (-B - Math.sqrt(disc)) / (2 * A);
+  const y = d[1] * t;
+  return (t > 0 && y >= PILLAR.y0 && y <= PILLAR.y1) ? t : Infinity;
+}
+function simRange(azDeg, elDeg) {
+  const a = azDeg * Math.PI / 180, e = elDeg * Math.PI / 180;
+  const d = [Math.cos(e) * Math.cos(a), Math.sin(e), Math.cos(e) * Math.sin(a)];
+  const t = Math.min(rayRoom(d), rayBox(d, TABLE), rayPillar(d));
+  return t * 100 - LIDAR_OFFSET_CM + (Math.random() - 0.5) * 3;   // cm measured from the lidar face, ±1.5 cm noise
+}
+
+let demoTimer = null;
+function stopDemo() { if (demoTimer) { clearInterval(demoTimer); demoTimer = null; } }
+
+function runDemo() {
+  clearAll();
+  const els = [-30, -15, 0, 15, 30, 45, 60];
+  const azStep = 360 / 127;                         // matches the firmware's ~127 samples/row
+  const plan = [];
+  els.forEach((el, row) => {
+    const azs = Array.from({ length: 128 }, (_, k) => Math.min(k * azStep, 360));
+    (row % 2 ? azs.reverse() : azs).forEach(az => plan.push([az, el]));
+  });
+  let i = 0;
+  demoTimer = setInterval(() => {
+    for (let n = 0; n < 12 && i < plan.length; n++, i++) {
+      const [az, el] = plan[i];
+      addPoint(az, el, simRange(az, el), 500);
+    }
+    flush();
+    if (i >= plan.length) {
+      stopDemo();
+      showRay(40, 10);                              // demo "sound direction"
+      setStatus('Demo done: ' + count + ' points\n(magenta = example sound ray)');
+    }
+  }, 30);
+}
+
+// ---------------------------------------------------------------- Web Serial
+let port = null, writer = null;
+async function connectSerial() {
+  if (!('serial' in navigator)) {
+    setStatus('Web Serial needs Chrome or Edge on desktop.');
+    return;
+  }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+  } catch (err) {
+    setStatus('Could not open port: ' + err.message +
+      '\n(Close Thonny or any other program using it.)');
+    return;
+  }
+  document.getElementById('btnGo').disabled = false;
+  setStatus('Connected. Waiting for Pico…');
+  writer = port.writable.getWriter();
+  const decoder = new TextDecoderStream();
+  port.readable.pipeTo(decoder.writable).catch(() => {});
+  const reader = decoder.readable.getReader();
+  let buf = '';
+  (async () => {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop();
+      lines.forEach(handleLine);
+      flush();
+    }
+  })();
+}
+async function sendGo() {
+  if (!writer) return;
+  clearAll();
+  await writer.write(new TextEncoder().encode('go\r\n'));
+  setStatus('Scan started…');
+}
+
+// ---------------------------------------------------------------- UI
+const $ = id => document.getElementById(id);
+$('btnDemo').onclick = runDemo;
+$('btnSerial').onclick = connectSerial;
+$('btnGo').onclick = sendGo;
+$('btnClear').onclick = clearAll;
+$('btnLoad').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  clearAll();
+  handleText(await f.text());
+  e.target.value = '';
+};
+$('btnSave').onclick = () => {
+  const csv = 'az_deg,el_deg,dist_cm,amp\n' + rows.map(r => r.join(',')).join('\n') + '\n';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  a.download = 'scan.csv';
+  a.click();
+};
+$('size').oninput = e => { mat.size = e.target.value * 0.01; };
+$('colorMode').onchange = recolor;
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+
+runDemo();
+</script>
+</body>
+</html>

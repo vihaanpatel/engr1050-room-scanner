@@ -1,0 +1,15 @@
+body { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; max-width: 860px; margin: 0 auto; padding: 0 20px 60px; line-height: 1.55; color: #1c2430; }
+nav { display: flex; gap: 18px; padding: 16px 0; border-bottom: 1px solid #d7dde6; margin-bottom: 24px; }
+nav a { text-decoration: none; color: #1c4f9c; font-weight: 600; }
+nav a.current { color: #1c2430; border-bottom: 2px solid #1c2430; }
+h1 { font-size: 1.9em; margin-bottom: 0.2em; }
+h2 { margin-top: 1.8em; border-bottom: 1px solid #e3e8ef; padding-bottom: 4px; }
+figure { margin: 18px 0; }
+figure img, figure video { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid #d7dde6; }
+figcaption { font-size: 0.9em; color: #4c5b6e; margin-top: 6px; }
+pre { background: #f4f6f9; border: 1px solid #d7dde6; border-radius: 6px; padding: 12px; overflow-x: auto; font-size: 0.85em; }
+code { font-family: "SF Mono", Menlo, Consolas, monospace; }
+table { border-collapse: collapse; margin: 12px 0; font-size: 0.95em; }
+td, th { border: 1px solid #d7dde6; padding: 6px 10px; text-align: left; }
+.todo { background: #fff6d6; border-left: 4px solid #e0a800; padding: 8px 12px; margin: 14px 0; }
+.btn { display: inline-block; background: #1c4f9c; color: #fff; padding: 8px 14px; border-radius: 6px; text-decoration: none; }
