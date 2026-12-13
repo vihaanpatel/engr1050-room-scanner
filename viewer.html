@@ -4,20 +4,7 @@
 <meta charset="utf-8">
 <title>Lidar + Sound 3D Room Scanner</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-  html, body { margin: 0; height: 100%; background: #0b0f14; color: #d7e0ea;
-    font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
-  #panel { position: absolute; top: 12px; left: 12px; width: 250px; padding: 12px;
-    background: rgba(18, 24, 33, 0.88); border: 1px solid #263243; border-radius: 8px; }
-  h1 { font-size: 15px; margin: 0 0 8px; }
-  button { width: 100%; margin: 3px 0; padding: 7px; background: #1b2635; color: inherit;
-    border: 1px solid #2f3e54; border-radius: 6px; cursor: pointer; font: inherit; }
-  button:hover { background: #24344a; }
-  label { display: block; margin-top: 8px; font-size: 12px; color: #93a4b8; }
-  input[type=range], select { width: 100%; }
-  #status { margin-top: 8px; font-size: 12px; color: #93a4b8; white-space: pre-line; }
-  canvas { display: block; }
-</style>
+<link rel="stylesheet" href="style.css?v=2">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -25,25 +12,56 @@
 } }
 </script>
 </head>
-<body>
-<div id="panel">
-  <h1>3D Room Scanner</h1>
-  <button id="btnDemo">Run demo scan (simulated room)</button>
-  <button id="btnSerial">Connect Pico (Web Serial)</button>
-  <button id="btnGo" disabled>Start scan on Pico</button>
-  <button id="btnLoad">Load CSV…</button>
-  <button id="btnSave">Download CSV</button>
-  <button id="btnClear">Clear</button>
-  <label>Point size <input id="size" type="range" min="1" max="10" step="0.5" value="3"></label>
-  <label>Color by
-    <select id="colorMode">
-      <option value="dist">distance</option>
-      <option value="height">height</option>
-    </select>
-  </label>
-  <div id="status">Ready.</div>
-  <input id="file" type="file" accept=".csv,.txt" hidden>
-</div>
+<body class="viewer-page">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="site-header-inner">
+    <a class="wordmark" href="index.html"><span class="wordmark-mark" aria-hidden="true"></span>Room Scanner</a>
+    <nav aria-label="Main navigation">
+      <a href="index.html">Overview</a>
+      <a href="components.html">Components</a>
+      <a href="demo.html">Final demo</a>
+      <a href="viewer.html" aria-current="page">Live viewer</a>
+    </nav>
+  </div>
+</header>
+<main id="main" class="site-main viewer-main">
+  <header class="viewer-intro">
+    <h1>Live viewer</h1>
+    <p>Drag to orbit the scan and scroll to zoom.</p>
+  </header>
+  <div class="viewer-layout">
+    <div id="viewport" class="viewer-viewport" aria-label="Interactive 3D point cloud"></div>
+    <aside id="panel" class="viewer-panel" aria-label="Viewer controls">
+      <div class="control-group">
+        <h2>Scan</h2>
+        <button type="button" id="btnDemo" class="button button-primary">Run demo scan</button>
+        <button type="button" id="btnSerial" class="button button-secondary">Connect Pico</button>
+        <button type="button" id="btnGo" class="button button-secondary" disabled>Start scan on Pico</button>
+      </div>
+      <div class="control-group">
+        <h2>Data</h2>
+        <div class="control-row">
+          <button type="button" id="btnLoad" class="button button-secondary">Load CSV…</button>
+          <button type="button" id="btnSave" class="button button-secondary">Download CSV</button>
+        </div>
+        <button type="button" id="btnClear" class="button button-plain">Clear scan</button>
+      </div>
+      <div class="control-group">
+        <h2>Display</h2>
+        <label for="size">Point size</label>
+        <input id="size" type="range" min="1" max="10" step="0.5" value="3">
+        <label for="colorMode">Colour by</label>
+        <select id="colorMode">
+          <option value="dist">Distance</option>
+          <option value="height">Height</option>
+        </select>
+      </div>
+      <div id="status" class="viewer-status">Ready.</div>
+      <input id="file" type="file" accept=".csv,.txt" hidden>
+    </aside>
+  </div>
+</main>
 
 <script type="module">
 import * as THREE from 'three';
@@ -52,12 +70,12 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 // ---------------------------------------------------------------- scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(devicePixelRatio);
-renderer.setSize(innerWidth, innerHeight);
-document.body.appendChild(renderer.domElement);
+const viewport = document.getElementById('viewport');
+viewport.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0b0f14);
-const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.05, 100);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.05, 100);
 camera.position.set(3.5, 2.2, 3.5);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 0, 0);
@@ -406,11 +424,15 @@ $('btnSave').onclick = () => {
 $('size').oninput = e => { mat.size = e.target.value * 0.01; };
 $('colorMode').onchange = recolor;
 
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight;
+function resizeViewport() {
+  const { clientWidth: width, clientHeight: height } = viewport;
+  if (!width || !height) return;
+  camera.aspect = width / height;
   camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
-});
+  renderer.setSize(width, height, false);
+}
+resizeViewport();
+new ResizeObserver(resizeViewport).observe(viewport);
 renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
 
 runDemo();
