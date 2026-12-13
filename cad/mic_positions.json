@@ -1,0 +1,27 @@
+{
+ "units": "mm",
+ "origin": "array centroid",
+ "note": "mic order: 3 base mics (angles 90,210,330 deg) then apex",
+ "positions": [
+  [
+   0.0,
+   46.19,
+   -16.33
+  ],
+  [
+   -40.0,
+   -23.09,
+   -16.33
+  ],
+  [
+   40.0,
+   -23.09,
+   -16.33
+  ],
+  [
+   0.0,
+   0.0,
+   48.99
+  ]
+ ]
+}
